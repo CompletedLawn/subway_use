@@ -155,4 +155,98 @@ top_cm = df_cur.sort_values("출근_합계", ascending=False).iloc[0]
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("분석 역 수", f"{len(df_cur):,}개")
 k2.metric("월 총 승하차", f"{int(df_cur['총_유동인구'].sum()):,}명")
-k3.metric("최다 유동인구 역", top_st["지하철역"], f"{top_st['
+k3.metric("최다 유동인구 역", top_st["지하철역"], f"{top_st['호선명']} · {int(top_st['총_유동인구']):,}명")
+k4.metric("출근(07~09시) 1위", top_cm["지하철역"], f"{top_cm['호선명']} · {int(top_cm['출근_합계']):,}명")
+st.divider()
+
+tab1, tab2, tab3 = st.tabs(["📈 1. 역별 시간대 분석", "🔥 2. 지옥철 TOP 10", "🏢 3. 주거지 vs 업무지구"])
+
+with tab1:
+    st_list = df_cur.sort_values("총_유동인구", ascending=False)["역_라벨"].tolist()
+    sel_st = st.selectbox("역 검색 및 선택", st_list, index=0)
+    row = df_cur[df_cur["역_라벨"] == sel_st].iloc[0]
+    hdf = make_hourly_df(row)
+    pr = hdf.sort_values("승차", ascending=False).iloc[0]
+    pa = hdf.sort_values("하차", ascending=False).iloc[0]
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("월 총 유동인구", f"{int(row['총_유동인구']):,}명")
+    c2.metric("승차 피크", pr["시간대_전체"], f"{pr['승차']:,}명")
+    c3.metric("하차 피크", pa["시간대_전체"], f"{pa['하차']:,}명")
+    c4.metric("역 성격 지수", f"{float(row['역_성격지수']):+.2f}", row["역_유형"])
+
+    fig1 = go.Figure()
+    fig1.add_trace(go.Scatter(x=hdf["시간대"], y=hdf["승차"], mode="lines+markers", name="승차", line=dict(color="#1f77b4", width=3)))
+    fig1.add_trace(go.Scatter(x=hdf["시간대"], y=hdf["하차"], mode="lines+markers", name="하차", line=dict(color="#ff7f0e", width=3)))
+    fig1.add_vrect(x0="07시", x1="09시", fillcolor="rgba(255,99,71,0.12)", layer="below", line_width=0, annotation_text="출근", annotation_position="top left")
+    fig1.add_vrect(x0="18시", x1="20시", fillcolor="rgba(65,105,225,0.12)", layer="below", line_width=0, annotation_text="퇴근", annotation_position="top left")
+    fig1.update_layout(title=f"{sel_st} 시간대별 승하차 ({sel_month})", xaxis_title="시간대", yaxis_title="인원(명)", hovermode="x unified", height=420)
+    st.plotly_chart(fig1, use_container_width=True)
+
+    hist = df_all[(df_all["호선명"] == row["호선명"]) & (df_all["지하철역"] == row["지하철역"])].sort_values("사용월_정수")
+    if len(hist) > 1:
+        with st.expander("📅 장기 월별 유동인구 추이"):
+            fig_h = px.area(hist, x="사용월_표시", y="총_유동인구", labels={"사용월_표시": "사용월", "총_유동인구": "유동인구(명)"})
+            fig_h.update_traces(line_color=LINE_COLORS.get(row["호선명"], "#0052A4"))
+            fig_h.update_layout(height=300)
+            st.plotly_chart(fig_h, use_container_width=True)
+
+with tab2:
+    o1, o2, o3 = st.columns([2, 2, 1])
+    slot = o1.radio("시간대", ["출근 (07~09시)", "퇴근 (18~20시)", "심야 (23~01시)", "일 전체"], horizontal=True)
+    kind = o2.radio("기준", ["승하차 합계", "승차", "하차"], horizontal=True)
+    top_n = o3.slider("개수", 5, 20, 10, 5)
+
+    prefix = {"출근 (07~09시)": "출근", "퇴근 (18~20시)": "퇴근", "심야 (23~01시)": "심야", "일 전체": "총"}[slot]
+    suffix = {"승하차 합계": "유동인구" if prefix == "총" else "합계", "승차": "승차", "하차": "하차"}[kind]
+    tcol = f"{prefix}_{suffix}"
+
+    top_df = df_cur.sort_values(tcol, ascending=False).head(top_n).sort_values(tcol, ascending=True)
+    fig2 = px.bar(
+        top_df, x=tcol, y="역_라벨", color="호선명", color_discrete_map=LINE_COLORS,
+        orientation="h", text=tcol, title=f"{sel_month} {slot} {kind} TOP {top_n}",
+        labels={tcol: "인원(명)", "역_라벨": ""},
+    )
+    fig2.update_traces(texttemplate="%{text:,}", textposition="outside")
+    fig2.update_layout(height=max(420, top_n * 35), xaxis=dict(range=[0, max(1, int(top_df[tcol].max())) * 1.15]))
+    st.plotly_chart(fig2, use_container_width=True)
+
+    with st.expander("📋 상세 표 보기"):
+        tbl = top_df.sort_values(tcol, ascending=False)[["호선명", "지하철역", "출근_승차", "출근_하차", "퇴근_승차", "퇴근_하차", "총_유동인구"]].reset_index(drop=True)
+        tbl.index += 1
+        st.dataframe(tbl, use_container_width=True)
+
+with tab3:
+    st.markdown("**출근(07~09시) 승차(주거지) vs 하차(업무지구)** — 대각선 위쪽(빨강)은 업무지구, 아래쪽(파랑)은 주거지구입니다.")
+    max_v = max(10000, int(df_cur["출근_합계"].quantile(0.9)))
+    def_v = min(max_v, int(df_cur["출근_합계"].median()))
+    min_cm = st.slider("최소 출근 유동인구 필터", 0, max_v, def_v, 10000)
+    sdf = df_cur[df_cur["출근_합계"] >= min_cm].copy()
+
+    if sdf.empty:
+        st.info("조건에 맞는 역이 없습니다. 슬라이더 값을 낮춰보세요.")
+    else:
+        lim = max(1, int(max(sdf["출근_승차"].max(), sdf["출근_하차"].max()))) * 1.05
+        fig3 = px.scatter(
+            sdf, x="출근_승차", y="출근_하차", size="총_유동인구", color="역_성격지수",
+            color_continuous_scale="RdBu_r", range_color=[-1, 1], hover_name="역_라벨",
+            hover_data={"출근_승차": ":,", "출근_하차": ":,", "총_유동인구": ":,", "역_성격지수": ":.2f", "역_유형": True},
+            labels={"출근_승차": "출근 승차 (주거지)", "출근_하차": "출근 하차 (업무지구)", "역_성격지수": "성격지수"},
+            title=f"{sel_month} 지하철역 성격 분포", height=520,
+        )
+        fig3.add_shape(type="line", x0=0, y0=0, x1=lim, y1=lim, line=dict(color="gray", width=1.5, dash="dash"))
+        fig3.update_layout(xaxis=dict(range=[0, lim]), yaxis=dict(range=[0, lim]))
+        st.plotly_chart(fig3, use_container_width=True)
+
+        cl, cr = st.columns(2)
+        with cl:
+            st.subheader("🏢 대표 업무지구 TOP 5")
+            o5 = sdf.sort_values("역_성격지수", ascending=False).head(5)[["역_라벨", "출근_하차", "출근_승차", "역_성격지수"]].reset_index(drop=True)
+            o5.index += 1
+            st.dataframe(o5, use_container_width=True)
+        with cr:
+            st.subheader("🏠 대표 주거지구 TOP 5")
+            r5 = sdf.sort_values("역_성격지수", ascending=True).head(5)[["역_라벨", "출근_승차", "출근_하차", "역_성격지수"]].reset_index(drop=True)
+            r5.index += 1
+            st.dataframe(r5, use_container_width=True)
+# === END OF APP ===
